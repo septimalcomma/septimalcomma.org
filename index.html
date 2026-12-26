@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>septimalcomma.org</title>
+    <style>
+      body {
+        margin: 0;
+        background: #fff;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #000;
+        }
+      }
+
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100vh;
+        height: 100dvh;
+      }
+
+      #outer-radius {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: calc(100vmin / 3);
+        height: 0;
+        visibility: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas role="img"></canvas>
+    <div id="outer-radius" aria-hidden="true"></div>
+    <script>
+      const canvas = document.querySelector("canvas");
+      const context = canvas.getContext("2d");
+      const radiusReference = document.getElementById("outer-radius");
+      const outerPolygon = { vertexCount: 64, radius: 64, rotationPeriodMs: 960_000, greenVertexCount: 2 };
+      const halfOuterStep = Math.PI / outerPolygon.vertexCount;
+      // The inward altitude is sqrt(3) times half the outer edge.
+      const innerRadius = outerPolygon.radius *
+        (Math.cos(halfOuterStep) - Math.sqrt(3) * Math.sin(halfOuterStep));
+      const innerPolygon = { vertexCount: 63, radius: innerRadius, rotationPeriodMs: 1_260_000, greenVertexCount: 1 };
+      const polygons = [outerPolygon, innerPolygon];
+      const fullTurn = 2 * Math.PI;
+      const alignmentsPerRelativeTurn = outerPolygon.vertexCount * innerPolygon.vertexCount;
+      const relativeRotationPeriodMs = outerPolygon.rotationPeriodMs * innerPolygon.rotationPeriodMs /
+        (innerPolygon.rotationPeriodMs - outerPolygon.rotationPeriodMs);
+      const alignmentIntervalMs = relativeRotationPeriodMs / alignmentsPerRelativeTurn;
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
+      const green = "#00ff00";
+      const blueChannels = [0, 0, 255];
+      const redChannels = [255, 0, 0];
+      const lightPalette = {
+        alignment: "#000000",
+        blueTrail: [blueChannels, [166, 166, 211]],
+        redTrail: [redChannels, [211, 166, 166]],
+      };
+      const darkPalette = {
+        alignment: "#ffffff",
+        blueTrail: [blueChannels, [64, 64, 88]],
+        redTrail: [redChannels, [88, 64, 64]],
+      };
+      const blue = interpolateColor(lightPalette.blueTrail, 0);
+      const red = interpolateColor(lightPalette.redTrail, 0);
+      let canvasSize;
+
+      function interpolateColor([start, end], amount) {
+        const channels = start.map((channel, index) => Math.round(channel + (end[index] - channel) * amount));
+        return `rgb(${channels.join(", ")})`;
+      }
+
+      function resizeCanvas() {
+        const { width, height } = canvas.getBoundingClientRect();
+        if (!width || !height) return;
+
+        const pixelRatio = window.devicePixelRatio;
+        canvas.width = Math.round(width * pixelRatio);
+        canvas.height = Math.round(height * pixelRatio);
+        context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+
+        const outerRadiusInPixels = radiusReference.getBoundingClientRect().width;
+        const pixelsPerUnit = outerRadiusInPixels / outerPolygon.radius;
+        return { width, height, pixelsPerUnit };
+      }
+
+      function dotFill(age, vertexCount, greenArrival, greenDeparture, palette) {
+        const greenApproach = greenArrival - 1;
+        const redStart = greenDeparture + 1;
+        const alignmentApproach = vertexCount - 1;
+
+        if (age < 1) {
+          return { color: palette.alignment, centerColor: blue, progress: age };
+        }
+        if (age < greenApproach) {
+          return { color: interpolateColor(palette.blueTrail, (age - 1) / (greenApproach - 1)) };
+        }
+        if (age < greenArrival) {
+          return {
+            color: interpolateColor(palette.blueTrail, 1),
+            centerColor: green,
+            progress: age - greenApproach,
+          };
+        }
+        if (age < greenDeparture) {
+          return { color: green };
+        }
+        if (age < redStart) {
+          return { color: green, centerColor: red, progress: age - greenDeparture };
+        }
+        if (age < alignmentApproach) {
+          return { color: interpolateColor(palette.redTrail, (age - redStart) / (alignmentApproach - redStart)) };
+        }
+        return {
+          color: interpolateColor(palette.redTrail, 1),
+          centerColor: palette.alignment,
+          progress: age - alignmentApproach,
+        };
+      }
+
+      function drawDot(x, y, radius, color, centerColor, progress) {
+        let fill = color;
+        if (centerColor && progress > 0) {
+          const gradient = context.createRadialGradient(x, y, 0, x, y, radius);
+          gradient.addColorStop(progress, centerColor);
+          gradient.addColorStop(progress, color);
+          fill = gradient;
+        }
+
+        context.fillStyle = fill;
+        context.beginPath();
+        context.arc(x, y, radius, 0, fullTurn);
+        context.fill();
+      }
+
+      function draw() {
+        requestAnimationFrame(draw);
+        canvasSize ??= resizeCanvas();
+        if (!canvasSize) return;
+
+        const epochMs = Date.now();
+        const lastAlignment = Math.floor(epochMs / alignmentIntervalMs);
+        const progress = (epochMs % alignmentIntervalMs) / alignmentIntervalMs;
+        const palette = prefersDark.matches ? darkPalette : lightPalette;
+
+        const { width, height, pixelsPerUnit } = canvasSize;
+        const centerX = width / 2;
+        const centerY = height / 2;
+        const dotRadius = (outerPolygon.radius / 48) * pixelsPerUnit;
+        context.clearRect(0, 0, width, height);
+
+        for (const { vertexCount, radius, rotationPeriodMs, greenVertexCount } of polygons) {
+          const radiusInPixels = radius * pixelsPerUnit;
+          const rotation = fullTurn * (epochMs % rotationPeriodMs) / rotationPeriodMs;
+          // With counts differing by one, alignment k pairs vertex k modulo each count.
+          const alignedVertex = lastAlignment % vertexCount;
+          // Halfway between alignments, two outer vertices flank the opposite inner vertex.
+          const greenDeparture = vertexCount - outerPolygon.vertexCount / 2 + 0.5;
+          const greenArrival = greenDeparture - (greenVertexCount - 1);
+
+          for (let vertex = 0; vertex < vertexCount; vertex++) {
+            const age = (alignedVertex - vertex + vertexCount) % vertexCount + progress;
+            const fill = dotFill(age, vertexCount, greenArrival, greenDeparture, palette);
+            const angle = rotation + fullTurn * vertex / vertexCount;
+            const x = centerX + radiusInPixels * Math.sin(angle);
+            const y = centerY - radiusInPixels * Math.cos(angle);
+            drawDot(x, y, dotRadius, fill.color, fill.centerColor, fill.progress);
+          }
+        }
+      }
+
+      function invalidateSize() {
+        canvasSize = undefined;
+      }
+
+      const resizeObserver = new ResizeObserver(invalidateSize);
+      resizeObserver.observe(canvas);
+      resizeObserver.observe(radiusReference);
+      window.addEventListener("resize", invalidateSize);
+      requestAnimationFrame(draw);
+    </script>
+  </body>
+</html>
